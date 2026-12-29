@@ -921,14 +921,30 @@ thermal_model_learning:
       alias: "Thermal Model: Preset Changed - Update Delay Immediately"
       description: "Immediately update stage 2 delay when preset changes to apply new optimal delay"
       mode: restart
+      # LAB-531 review: state changes only (no attribute churn), skip unavailable,
+      # let the optimal-delay template re-render for the new preset first, and
+      # never write a fallback value when the sensor has none.
       trigger:
         - platform: state
           entity_id: sensor.active_preset_mode
-      variables:
-        new_preset: "{{ trigger.to_state.state | lower }}"
-        confidence: "{{ states('input_number.thermostat_model_confidence_' + new_preset) | int(0) }}"
-        optimal_delay: "{{ states('sensor.optimal_stage_2_delay') | int(5) }}"
+          not_to:
+            - unavailable
+            - unknown
+      condition:
+        - condition: template
+          value_template: "{{ trigger.from_state is not none and trigger.from_state.state != trigger.to_state.state }}"
       action:
+        - delay:
+            seconds: 5
+        - condition: template
+          value_template: >
+            {{ is_number(states('sensor.optimal_stage_2_delay'))
+               and is_number(states('number.smart_thermostat_stage_2_delay'))
+               and (states('sensor.optimal_stage_2_delay') | int(0)) != (states('number.smart_thermostat_stage_2_delay') | int(0)) }}
+        - variables:
+            new_preset: "{{ trigger.to_state.state | lower }}"
+            confidence: "{{ states('input_number.thermostat_model_confidence_' + new_preset) | int(0) }}"
+            optimal_delay: "{{ states('sensor.optimal_stage_2_delay') | int(5) }}"
         - service: number.set_value
           target:
             entity_id: number.smart_thermostat_stage_2_delay

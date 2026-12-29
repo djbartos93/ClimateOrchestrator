@@ -121,7 +121,7 @@ thermostat_stensors:
           state: >
             {% set outdoor_temp = states('sensor.smart_thermostat_outdoor_temperature') | float(0) %}
 
-            {# 
+            {#
               Linear logic: At 20°F (-6°C), we want ~35%. At 0°F (-18°C), we want ~25%.
               Formula: (Outdoor Temp + 20) / 2 + 25 (simplified example)
               Or use a more precise Building Science slope:
@@ -316,10 +316,10 @@ thermostat_stensors:
                 {% else %}
                   {% set start_temp_f = (start_raw * 9/5) + 32 %}
                 {% endif %}
-                
+
                 {# Use the normalized Fahrenheit sensor (handles ESPHome publishing °C). #}
                 {% set current_temp_f = states('sensor.smart_thermostat_effective_temperature_fahrenheit') | float(70) %}
-                
+
                 {% set progress = current_temp_f - start_temp_f %}
                 {{ [progress, 0] | max | round(2) }}
               {% else %}
@@ -332,7 +332,7 @@ thermostat_stensors:
     - binary_sensor:
         # -----------------------------------------------------------------------
         # Zigbee Sensor Network Healthy
-        # TRUE if at least one enabled zigbee temp sensor updated within 15 min,
+        # TRUE if at least one enabled zigbee temp sensor reported within 15 min,
         # or if no sensors are enabled (intentional local-only mode).
         # FALSE when sensors ARE enabled but ALL are stale.
         # -----------------------------------------------------------------------
@@ -353,8 +353,12 @@ thermostat_stensors:
             {% for sensor, toggle in sensor_map.items() %}
               {% if is_state(toggle, 'on') %}
                 {% set ns.enabled_count = ns.enabled_count + 1 %}
-                {% set last = states[sensor].last_updated | default(none) %}
-                {% if last is not none and (now() - last).total_seconds() < stale_minutes * 60 %}
+                {# last_reported, not last_updated: last_updated only moves when the value
+                   changes, so a steady room would read as stale (LAB-531 review) #}
+                {% set st = states[sensor] %}
+                {% set last = (st.last_reported or st.last_updated) if st else none %}
+                {% if last is not none and has_value(sensor)
+                      and (now() - last).total_seconds() < stale_minutes * 60 %}
                   {% set ns.fresh_count = ns.fresh_count + 1 %}
                 {% endif %}
               {% endif %}

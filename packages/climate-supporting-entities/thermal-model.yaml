@@ -484,24 +484,23 @@ thermostat_thermal_model:
                 {% if net_both <= net_stage1 or net_stage1 <= 0 %}
                   {% set optimal = default_delay %}
                 {% else %}
-                  {# Physics-based calculation:
-                     Goal: hit target_cycle time total
-                     Formula: delay_on_stage1 + time_on_both_stages = target_cycle
-                     Solving: delay = (target_cycle * net_both - predicted_both_stages * net_both) / (net_both - net_stage1)
-                     Simplified: Use ratio of heating rates to interpolate between prediction times #}
+                  {# Physics-based calculation (T = target_cycle, P1 = stage-1-only time,
+                     P12 = both-stages time, d = stage 2 delay, need = degrees to gain):
+                       d * net_stage1 + (T - d) * net_both = need
+                     With need = P1 * net_stage1 = P12 * net_both this solves to
+                       d = P1 * (T - P12) / (P1 - P12)
+                     Checks: T = P12 gives d = 0 (stage 2 at once); T = P1 gives d = P1 (stage 1 only).
+                     (LAB-531 review: 036d299 multiplied by P12 instead of P1, which gave d = P12
+                     when T = P1 and engaged stage 2 too early.) #}
                   {% set time_diff = predicted_stage1_only - predicted_both_stages %}
                   {% set target_diff = target_cycle - predicted_both_stages %}
-                  
-                  {# Calculate what fraction of additional time we want #}
+
                   {% if time_diff > 0 %}
-                    {% set fraction = target_diff / time_diff %}
-                    {# This fraction tells us how much to delay stage 2 #}
-                    {# Higher fraction = closer to stage1-only time = longer delay #}
-                    {% set optimal = fraction * predicted_both_stages %}
+                    {% set optimal = predicted_stage1_only * target_diff / time_diff %}
                   {% else %}
                     {% set optimal = default_delay %}
                   {% endif %}
-                  
+
                   {# Clamp to reasonable range before applying urgency #}
                   {% set optimal = [optimal, 1] | max %}
                   {% set optimal = [optimal, 25] | min %}

@@ -2,6 +2,14 @@
 **Date**: February 16, 2026
 **House**: 850 sqft, built 1920s
 
+> **Review notes (LAB-531, 2026-12-29):**
+> - None of `packages/climate-*` is loaded in production Home Assistant. Live HA runs its own
+>   `thermostat_*` packages and the Thermostat hub automations; this thermal model is legacy.
+> - Issue 1: the "simpler approach" below (`optimal_delay = t1_only - target_cycle`) is wrong.
+>   The correct delay is `P1 * (T - P12) / (P1 - P12)`; see the Optimal Stage 2 Delay sensor.
+> - Issue 5 / Fix 3 (make the firmware wait for HA's `stage2_should_engage`): not adopted. Stage 2
+>   would then depend on HA being up, and the firmware must heat on its own when HA is offline.
+
 ## Executive Summary
 
 Multiple critical issues identified in the thermal model and stage 2 delay system:
