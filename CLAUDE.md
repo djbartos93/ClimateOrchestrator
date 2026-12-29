@@ -4,12 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-ClimateOrchestrator is a smart home climate control system with two main components:
+ClimateOrchestrator has two parts:
 
-1. **ESPHome Thermostat** (`thermostat-config/`) - ESP32-S3 firmware for a smart thermostat with dual-stage heating, humidifier control, and safety interlocks
-2. **Home Assistant Packages** (`packages/`) - YAML configurations for climate automation, thermal modeling, and machine learning
+1. **ESPHome thermostat** (`thermostat-config/`): ESP32-S3 firmware for the house's only heat source. Dual-stage heating, cooling, humidifier, Ecobee passthrough, safety interlocks.
+2. **Home Assistant packages** (`packages/`): the three YAML packages production HA loads for the thermostat (room averages, humidifier setpoint, helpers, status sensors).
 
-The system uses physics-based predictive control with machine learning to optimize HVAC performance based on learned house characteristics. Each preset mode (Home, Away, Sleep, Boost) learns independently.
+The scheduling and control logic around the firmware (mode control, wake preheat, stage 2 assist/backstop, relay self-heal) is swarm-managed in `bmobytes/homelab-infra` `homeassistant/`, not here. README.md lists everything HA needs; Linear LAB-608 has the reasoning.
+
+The YAML "thermal model" (per-preset learning, urgency factors, `stage2_should_engage`) was retired (LAB-179/LAB-193) and removed from this repo. Do not reintroduce it.
 
 ## Architecture
 
@@ -44,58 +46,13 @@ The thermostat uses a modular package structure loaded from GitHub:
 
 ### Home Assistant Packages (`packages/`)
 
-**Supporting Entities** (`climate-supporting-entities/`):
-
 | File | Contents |
 |------|----------|
-| `climate-helpers.yaml` | Input booleans, numbers, selects, timers, counters |
-| `climate-sensors.yaml` | Template sensors for averaging, stage 2 control, diagnostics |
-| `thermal-model.yaml` | Learned parameters per preset, predictions, counters |
+| `thermostat_room_sets.yaml` | `sensor.thermostat_average_temperature` (°C, rooms per mode, stale rooms drop out), `sensor.thermostat_target_set_temperature` (°F) |
+| `thermostat_sensors.yaml` | Average humidity, humidifier auto/effective setpoint, system mismatch status, heating cycles |
+| `thermostat_helpers.yaml` | Room toggles, humidifier manual setpoint, `input_select.house_mode`, passthrough-on-vacation, counters |
 
-**Automations** (`climate-automations/`):
-
-| File | Contents |
-|------|----------|
-| `climate-data-and-control.yaml` | Data sync, mode changes, Ecobee coordination |
-| `thermal-model-learning.yaml` | ML learning, stage 2 control, maintenance alerts |
-
-### Thermal Model Architecture
-
-**Per-Preset Learning** (Home, Away, Sleep, Boost each learn independently):
-- `thermostat_stage1_heating_rate_{preset}` - °C/hr from Stage 1
-- `thermostat_stage2_additional_rate_{preset}` - °C/hr added by Stage 2
-- `thermostat_heat_loss_coefficient_{preset}` - °C/hr/°C temperature difference
-- `thermostat_model_confidence_{preset}` - 20-95% based on cycles analyzed
-
-**Global Parameters**:
-- `thermostat_thermal_mass` - Time constant τ (minutes)
-- `thermostat_target_cycle_time` - Optimal cycle duration
-
-**Learning Process**:
-1. `thermal_model_track_cycle_start` records conditions when heating begins
-2. `thermal_model_track_stage2_engage` records when/if Stage 2 engages
-3. `thermal_model_learn_from_cycle` analyzes completed cycles
-4. Uses exponential weighted averaging with adaptive learning rate
-5. Confidence increases with more cycles analyzed
-
-### Stage 2 Intelligent Control
-
-**Control Logic** (`binary_sensor.stage2_should_engage`):
-- NOT engaged if `stage2_temporarily_disabled` is on
-- NOT engaged if within 1.5°F of setpoint (unless large delta override)
-- ENGAGED if heating active and conditions met
-
-**Key Sensors**:
-- `sensor.current_temperature_delta` - °F below setpoint
-- `binary_sensor.stage2_near_setpoint_inhibit` - TRUE when ≤1.5°F from target
-- `binary_sensor.stage2_large_delta_trigger` - TRUE when >3°F AND recent change
-- `sensor.stage2_active_urgency_factor` - Preset-specific multiplier
-
-**Urgency Factors**:
-- Home: 1.0x (neutral)
-- Away: 1.5x (longer delays, efficiency)
-- Sleep: 1.2x (slightly longer, quieter)
-- Boost: 0.5x (shortest delays, fastest response)
+Deployed by copying to `/config/packages/` on the production Home Assistant (see README). Keep `unique_id`s stable: entity ids and history hang off them.
 
 ## Common Commands
 
@@ -108,8 +65,8 @@ esphome config thermostat-config/main.yaml
 # Compile firmware
 esphome compile thermostat-config/main.yaml
 
-# Flash and monitor logs
-esphome run thermostat-config/main.yaml
+# Flash: never without the owner on site and their explicit OK
+# esphome run thermostat-config/main.yaml
 
 # View logs only
 esphome logs thermostat-config/main.yaml
@@ -118,15 +75,16 @@ esphome logs thermostat-config/main.yaml
 esphome clean thermostat-config/main.yaml
 ```
 
-### Home Assistant Configuration
+### Home Assistant Packages
 
 ```bash
-# Check configuration validity
+# Schema check of the packages (local, with a Home Assistant venv)
+hass --script check_config -c <dir with configuration.yaml loading packages/>
+# On the HA host before any reload
 ha core check
-
-# Restart Home Assistant
-ha core restart
 ```
+
+Reload only the changed domain (`template.reload`, `input_boolean.reload`, ...). No HA restart without the owner's OK.
 
 ## File Modification Guidelines
 
@@ -149,13 +107,11 @@ ha core restart
 
 | Change Type | File to Edit |
 |-------------|--------------|
-| UI controls (input_boolean, input_number) | `climate-helpers.yaml` |
-| Sensor calculations | `climate-sensors.yaml` |
-| Learning parameters | `thermal-model.yaml` |
-| Automation logic | `thermal-model-learning.yaml` |
-| Data sync, Ecobee | `climate-data-and-control.yaml` |
+| Helpers (input_boolean, input_number, counters) | `thermostat_helpers.yaml` |
+| Room averages, target temperature | `thermostat_room_sets.yaml` |
+| Humidity, humidifier, status sensors | `thermostat_sensors.yaml` |
 
-**Always check**: `ha core check` before restarting
+Before removing or renaming an entity, check the swarm automations in homelab-infra, HA dashboards and the firmware for references.
 
 ## Key Entity Reference
 
@@ -166,7 +122,7 @@ ha core restart
 | `climate.smart_thermostat` | Main climate control |
 | `sensor.smart_thermostat_effective_temperature` | Current temperature (°C) |
 | `sensor.smart_thermostat_local_temperature` | DHT22 sensor |
-| `sensor.smart_thermostat_outdoor_temperature` | From Home Assistant |
+| `sensor.smart_thermostat_outdoor_humidity` | From Home Assistant (weather station) |
 | `binary_sensor.smart_thermostat_heating_active` | Heating on/off |
 | `binary_sensor.smart_thermostat_stage_2_active` | Stage 2 on/off |
 | `switch.smart_thermostat_heat_stage1_relay` | Stage 1 relay |
@@ -174,32 +130,17 @@ ha core restart
 | `switch.smart_thermostat_humidifier_relay` | Humidifier relay |
 | `number.smart_thermostat_stage_2_delay` | Stage 2 delay (minutes) |
 
-### Home Assistant Entities
+### Home Assistant Entities (from `packages/`)
 
 | Entity | Purpose |
 |--------|---------|
-| `sensor.thermostat_average_temperature` | Multi-room average (°C) |
-| `sensor.humidifier_auto_setpoint` | Calculated from outdoor temp |
-| `sensor.optimal_stage_2_delay` | Calculated optimal delay |
-| `sensor.active_preset_mode` | Current preset (home/away/sleep/boost) |
-| `sensor.current_temperature_delta` | °F below setpoint |
-| `sensor.stage2_active_urgency_factor` | Active urgency multiplier |
-| `binary_sensor.stage2_should_engage` | Master stage 2 control |
-| `binary_sensor.stage2_near_setpoint_inhibit` | Within 1.5°F |
-| `binary_sensor.stage2_large_delta_trigger` | >3°F + recent change |
-| `input_number.thermostat_stage1_heating_rate_{preset}` | Learned parameter |
-| `input_number.thermostat_model_confidence_{preset}` | Learning progress |
-| `counter.thermostat_cycles_analyzed_{preset}` | Per-preset cycle count |
+| `sensor.thermostat_average_temperature` | Room average (°C), pushed to the firmware |
+| `sensor.thermostat_average_humidity` | Room average humidity, pushed to the firmware |
+| `sensor.humidifier_effective_setpoint` | Auto (outdoor based) or manual setpoint, pushed to the firmware |
+| `sensor.thermostat_target_set_temperature` | Room-set average (°F) for the current mode |
+| `input_boolean.thermostat_use_*_temp` | Which rooms count; set per mode by `script.thermostat_set_mode` |
 
-## Safety Bounds
-
-Thermal model parameters are validated every 6 hours and reset if out of bounds:
-
-| Parameter | Valid Range | Notes |
-|-----------|-------------|-------|
-| Stage 1 Rate | 0.4-8.0 °C/hr | Small houses can be fast |
-| Stage 2 Additional | 0.2-6.0 °C/hr | Must be positive |
-| Heat Loss Coefficient | 0.1-2.5 | Higher = leakier house |
+The firmware reads `sensor.lansing_st_weather_temp` and `sensor.lansing_st_weather_humidity` from HA.
 
 ## Temperature Units
 
@@ -216,14 +157,6 @@ Always provide defaults for sensor values to handle unavailability:
 ```yaml
 {% set temp = states('sensor.some_sensor') | float(21) %}
 {% set outdoor = states('sensor.outdoor') | float(0) %}
-```
-
-### Preset-Specific Entity Access
-
-Use dynamic entity construction for preset-specific parameters:
-```yaml
-{% set preset = states('sensor.active_preset_mode') | lower %}
-{% set confidence = states('input_number.thermostat_model_confidence_' + preset) | int(20) %}
 ```
 
 ### Lambda Logging
@@ -245,25 +178,10 @@ ESP_LOGD("tag", "Debug message: %.1f", float_value);
 
 ### Home Assistant Issues
 - Validate templates: Developer Tools → Template
-- Check automation traces in UI for failed conditions
-- Thermal model confidence < 50%: System still learning
-- Check `sensor.active_temperature_sensor_config` for active rooms
-
-### Common Problems
-
-| Problem | Cause | Solution |
-|---------|-------|----------|
-| Stage 2 not activating | Near-setpoint inhibit | Check `binary_sensor.stage2_near_setpoint_inhibit` |
-| Stage 2 not activating | Temporarily disabled | Check `input_boolean.stage2_temporarily_disabled` |
-| Humidifier not running | Only runs during heating | Verify `binary_sensor.smart_thermostat_heating_active` |
-| Model not learning | Cycles not completing | Ensure heating reaches setpoint |
-| Safety reset triggered | Parameters out of bounds | Check STAGE2_IMPROVEMENTS.md |
-| Remote sensors stale | Toggles off | Check `input_boolean.thermostat_use_*_temp` |
+- Check automation traces for the swarm automations (homelab-infra) before changing packages
+- Remote sensors stale: check `input_boolean.thermostat_use_*_temp` and the room sensors' last report
 
 ## Branch Strategy
 
-The `github_ref` substitution in `main.yaml` controls which branch packages are loaded from:
-- `main` - Stable release
-- `feature/*` - Feature branches for testing
-
-Current branch: Check `github_ref` anchor in `main.yaml`
+- `thermal-safety` is the working branch; PRs target it.
+- `github_ref` in `main.yaml` pins the commit the device is built from. It changes only at flash time, with the owner on site.

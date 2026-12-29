@@ -1,0 +1,170 @@
+# Thermostat room sets (LAB-194 step 1, LAB-197). Source: djbartos93/ClimateOrchestrator packages/ (LAB-531).
+# Replaces the "Thermostat Average Temperature" block of thermostat_sensors.yaml (same unique_id, so
+# sensor.thermostat_average_temperature keeps its id and history).
+#
+# Changes against the old average:
+# - Stale rooms drop out: a room whose temperature, humidity, battery and voltage have all been silent for
+#   longer than its limit is skipped. Limits: 30 min for bedroom, kitchen and office (they report every
+#   5 min since LAB-198), 60 min for the living room (its sensor reports on change only; longest gap
+#   since LAB-198 was 47.9 min). A stalled Zigbee2MQTT trips the 30 min rooms, so the 1-minute push in
+#   "Thermostat: Data & Control" stops sending frozen values within 30 min.
+# - Fallback unit fix: with no usable room, the thermostat's local temperature (°F) is converted to °C.
+# - New sensor.thermostat_target_set_temperature (°F): the average of the room set of the current mode, by the
+#   phase 1 mode table (script.thermostat_set_mode), and the same for every mode in attribute by_mode.
+#   Read-only for now; preheat and stage-2 logic use it later (steps 5-9).
+# - LAB-475 (2026-12-17): the room maps hold object ids (no 'sensor.' prefix) and add the prefix where they read a state,
+#   so Spook no longer reports the bases as unknown entities. Same entities, same result.
+# - Home and return room sets follow the day (2026-12-12, Eric in Slack): office, living room, kitchen and bedroom
+#   Monday to Friday; bedroom, living room and kitchen on Saturday and Sunday. Same table as script.thermostat_set_mode.
+thermostat_room_sets:
+  template:
+    - sensor:
+        - name: "Thermostat Average Temperature"
+          unique_id: "a3f2d8c4-1e5b-4a2f-9c3e-7d8f1a2b3c4d"
+          state_class: measurement
+          device_class: temperature
+          unit_of_measurement: "°C"
+          state: >
+            {%- set rooms = {
+              'living_room': 'livingroom_zigbee_temperature',
+              'bedroom': 'bedroom_zigbee_tempurature',
+              'kitchen': 'kitchen_zigbee_temperature',
+              'office': 'office_zigbee_temperature'
+            } %}
+            {%- set stale_min = {'living_room': 60, 'bedroom': 30, 'kitchen': 30, 'office': 30} %}
+            {%- set ns = namespace(temps=[]) %}
+            {%- for room, base in rooms.items() %}
+              {%- set ls = namespace(last=none) %}
+              {%- for e in ['sensor.' ~ base ~ '_temperature', 'sensor.' ~ base ~ '_humidity', 'sensor.' ~ base ~ '_battery', 'sensor.' ~ base ~ '_voltage'] %}
+                {%- set s = states[e] %}
+                {%- if s is not none and s.state not in ['unknown', 'unavailable'] and (ls.last is none or s.last_reported > ls.last) %}
+                  {%- set ls.last = s.last_reported %}
+                {%- endif %}
+              {%- endfor %}
+              {%- set t = states('sensor.' ~ base ~ '_temperature') %}
+              {%- if is_state('input_boolean.thermostat_use_' ~ room ~ '_temp', 'on') and t | is_number
+                    and ls.last is not none and (now() - ls.last).total_seconds() < stale_min[room] * 60 %}
+                {%- set ns.temps = ns.temps + [t | float] %}
+              {%- endif %}
+            {%- endfor %}
+            {%- if ns.temps | length > 0 -%}
+              {{ (((ns.temps | sum / ns.temps | length) - 32) * 5 / 9) | round(3) }}
+            {%- else -%}
+              {%- set local = states('sensor.smart_thermostat_local_temperature') %}
+              {%- if local | is_number and state_attr('sensor.smart_thermostat_local_temperature', 'unit_of_measurement') == '°F' -%}
+                {{ ((local | float - 32) * 5 / 9) | round(3) }}
+              {%- else -%}
+                {{ local | float(21) | round(3) }}
+              {%- endif %}
+            {%- endif %}
+
+        - name: "Thermostat Target Set Temperature"
+          unique_id: "lab194-thermostat-target-set-temperature"
+          state_class: measurement
+          device_class: temperature
+          unit_of_measurement: "°F"
+          availability: >
+            {{ states('input_select.thermostat_mode') in ['wake', 'home', 'sleep', 'away', 'evening', 'return'] }}
+          state: >
+            {%- set rooms = {
+              'living_room': 'livingroom_zigbee_temperature',
+              'bedroom': 'bedroom_zigbee_tempurature',
+              'kitchen': 'kitchen_zigbee_temperature',
+              'office': 'office_zigbee_temperature'
+            } %}
+            {%- set mode_rooms = {
+              'wake': ['bedroom', 'living_room'],
+              'home': (['bedroom', 'living_room', 'kitchen'] if now().weekday() >= 5 else ['office', 'living_room', 'kitchen', 'bedroom']),
+              'sleep': ['bedroom', 'living_room'],
+              'away': ['bedroom', 'living_room'],
+              'evening': ['living_room', 'kitchen'],
+              'return': (['bedroom', 'living_room', 'kitchen'] if now().weekday() >= 5 else ['office', 'living_room', 'kitchen', 'bedroom'])
+            } %}
+            {%- set stale_min = {'living_room': 60, 'bedroom': 30, 'kitchen': 30, 'office': 30} %}
+            {%- set ns = namespace(fresh={}) %}
+            {%- for room, base in rooms.items() %}
+              {%- set ls = namespace(last=none) %}
+              {%- for e in ['sensor.' ~ base ~ '_temperature', 'sensor.' ~ base ~ '_humidity', 'sensor.' ~ base ~ '_battery', 'sensor.' ~ base ~ '_voltage'] %}
+                {%- set s = states[e] %}
+                {%- if s is not none and s.state not in ['unknown', 'unavailable'] and (ls.last is none or s.last_reported > ls.last) %}
+                  {%- set ls.last = s.last_reported %}
+                {%- endif %}
+              {%- endfor %}
+              {%- set t = states('sensor.' ~ base ~ '_temperature') %}
+              {%- if t | is_number and ls.last is not none and (now() - ls.last).total_seconds() < stale_min[room] * 60 %}
+                {%- set ns.fresh = dict(ns.fresh, **{room: t | float}) %}
+              {%- endif %}
+            {%- endfor %}
+            {%- set acc = namespace(v=[]) %}
+            {%- for r in mode_rooms.get(states('input_select.thermostat_mode'), []) if r in ns.fresh %}
+              {%- set acc.v = acc.v + [ns.fresh[r]] %}
+            {%- endfor %}
+            {%- if acc.v -%}
+              {{ (acc.v | sum / acc.v | length) | round(2) }}
+            {%- else -%}
+              {# No fresh room in the set: the control input, as the device sees it #}
+              {{ (states('sensor.thermostat_average_temperature') | float(21) * 9 / 5 + 32) | round(2) }}
+            {%- endif %}
+          attributes:
+            mode: "{{ states('input_select.thermostat_mode') }}"
+            rooms: >
+              {{ {'wake': ['bedroom', 'living_room'], 'home': (['bedroom', 'living_room', 'kitchen'] if now().weekday() >= 5 else ['office', 'living_room', 'kitchen', 'bedroom']),
+                  'sleep': ['bedroom', 'living_room'], 'away': ['bedroom', 'living_room'],
+                  'evening': ['living_room', 'kitchen'], 'return': (['bedroom', 'living_room', 'kitchen'] if now().weekday() >= 5 else ['office', 'living_room', 'kitchen', 'bedroom'])
+                 }.get(states('input_select.thermostat_mode'), []) }}
+            stale_rooms: >
+              {%- set rooms = {
+                'living_room': 'livingroom_zigbee_temperature',
+                'bedroom': 'bedroom_zigbee_tempurature',
+                'kitchen': 'kitchen_zigbee_temperature',
+                'office': 'office_zigbee_temperature'
+              } %}
+              {%- set stale_min = {'living_room': 60, 'bedroom': 30, 'kitchen': 30, 'office': 30} %}
+              {%- set ns = namespace(stale=[]) %}
+              {%- for room, base in rooms.items() %}
+                {%- set ls = namespace(last=none) %}
+                {%- for e in ['sensor.' ~ base ~ '_temperature', 'sensor.' ~ base ~ '_humidity', 'sensor.' ~ base ~ '_battery', 'sensor.' ~ base ~ '_voltage'] %}
+                  {%- set s = states[e] %}
+                  {%- if s is not none and s.state not in ['unknown', 'unavailable'] and (ls.last is none or s.last_reported > ls.last) %}
+                    {%- set ls.last = s.last_reported %}
+                  {%- endif %}
+                {%- endfor %}
+                {%- if not (states('sensor.' ~ base ~ '_temperature') | is_number) or ls.last is none or (now() - ls.last).total_seconds() >= stale_min[room] * 60 %}
+                  {%- set ns.stale = ns.stale + [room] %}
+                {%- endif %}
+              {%- endfor %}
+              {{ ns.stale }}
+            by_mode: >
+              {%- set rooms = {
+                'living_room': 'livingroom_zigbee_temperature',
+                'bedroom': 'bedroom_zigbee_tempurature',
+                'kitchen': 'kitchen_zigbee_temperature',
+                'office': 'office_zigbee_temperature'
+              } %}
+              {%- set mode_rooms = {
+                'wake': ['bedroom', 'living_room'], 'home': (['bedroom', 'living_room', 'kitchen'] if now().weekday() >= 5 else ['office', 'living_room', 'kitchen', 'bedroom']),
+                'sleep': ['bedroom', 'living_room'], 'away': ['bedroom', 'living_room'],
+                'evening': ['living_room', 'kitchen'], 'return': (['bedroom', 'living_room', 'kitchen'] if now().weekday() >= 5 else ['office', 'living_room', 'kitchen', 'bedroom'])
+              } %}
+              {%- set stale_min = {'living_room': 60, 'bedroom': 30, 'kitchen': 30, 'office': 30} %}
+              {%- set ns = namespace(fresh={}) %}
+              {%- for room, base in rooms.items() %}
+                {%- set ls = namespace(last=none) %}
+                {%- for e in ['sensor.' ~ base ~ '_temperature', 'sensor.' ~ base ~ '_humidity', 'sensor.' ~ base ~ '_battery', 'sensor.' ~ base ~ '_voltage'] %}
+                  {%- set s = states[e] %}
+                  {%- if s is not none and s.state not in ['unknown', 'unavailable'] and (ls.last is none or s.last_reported > ls.last) %}
+                    {%- set ls.last = s.last_reported %}
+                  {%- endif %}
+                {%- endfor %}
+                {%- set t = states('sensor.' ~ base ~ '_temperature') %}
+                {%- if t | is_number and ls.last is not none and (now() - ls.last).total_seconds() < stale_min[room] * 60 %}
+                  {%- set ns.fresh = dict(ns.fresh, **{room: t | float}) %}
+                {%- endif %}
+              {%- endfor %}
+              {%- set by = namespace(m={}) %}
+              {%- for m, rs in mode_rooms.items() %}
+                {%- set acc = namespace(v=[]) %}
+                {%- for r in rs if r in ns.fresh %}{% set acc.v = acc.v + [ns.fresh[r]] %}{% endfor %}
+                {%- if acc.v %}{% set by.m = dict(by.m, **{m: (acc.v | sum / acc.v | length) | round(2)}) %}{% endif %}
+              {%- endfor %}
+              {{ by.m }}
