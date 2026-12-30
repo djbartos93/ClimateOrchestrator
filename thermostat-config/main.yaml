@@ -56,6 +56,12 @@ substitutions:
   #   Sections: relay switch, maintenance switch, 2 safety interlocks, heat action,
   #             idle action, fan_only action, emergency stop
 
+  # Ecobee passthrough: does the Ecobee cooling (Y) input carry a real cooling call?
+  # "false" (default): Y is treated as a fan call (this house: the Ecobee G call
+  # arrives on Y), so passthrough never runs the compressor.
+  # "true": Y drives the cool relay. Heat still wins over cool either way.
+  ecobee_y_is_cooling: "false"
+
   # GPIO Pin Assignments - only change if you're using custom hardware
   pin_dht22: GPIO0
 
@@ -64,7 +70,7 @@ substitutions:
 ####################################
 
 # Last build number / device
-  config_version: "0.4.1 - passthrough resync"
+  config_version: "0.4.2 - passthrough Y as fan"
 
 # Timing Constants (all in seconds)
 # sensable defaults are in place

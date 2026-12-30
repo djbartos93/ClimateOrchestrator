@@ -294,9 +294,19 @@ def load_sim(root, numbers=None, globals_=None):
             return yaml.load(fh, Loader=L)
 
     lit = {"true": True, "false": False}
+    # ${name} initial values come from the substitutions in main.yaml.
+    subs = {}
+    main = os.path.join(root, "..", "main.yaml")
+    if os.path.exists(main):
+        with open(main) as fh:
+            subs = {k: str(v) for k, v in (yaml.load(fh, Loader=L).get("substitutions") or {}).items()}
+
+    def sub(v):
+        return re.sub(r"\$\{(\w+)\}", lambda m: subs[m.group(1)], v)
+
     g = {}
     for item in ld("globals.yaml")["globals"]:
-        v = str(item.get("initial_value", "0")).strip()
+        v = sub(str(item.get("initial_value", "0")).strip())
         g[item["id"]] = lit.get(v, float(v) if re.fullmatch(r"-?[\d.]+", v) else v)
     n = {}
     for item in ld("numbers.yaml")["number"]:

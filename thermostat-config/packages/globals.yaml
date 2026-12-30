@@ -126,6 +126,16 @@ globals:
     restore_value: yes
     initial_value: 'false'
 
+  # What the Ecobee cooling (Y) input means in passthrough (LAB-531).
+  # On this house's wiring the Ecobee fan (G) call arrives on the Y input, so
+  # by default Y runs the fan and never the compressor. Set the
+  # ecobee_y_is_cooling substitution to "true" only once Y carries a real
+  # cooling call.
+  - id: passthrough_y_is_cooling
+    type: bool
+    restore_value: no
+    initial_value: '${ecobee_y_is_cooling}'
+
   - id: maintenance_mode_start_time
     type: unsigned long
     restore_value: no
